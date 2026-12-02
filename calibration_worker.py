@@ -3,8 +3,6 @@ import struct
 import numpy as np
 from PyQt5.QtCore import QThread, pyqtSignal
 
-print("Esto es una prueba de conexión entre GitHub y VS Code")
-
 
 class CalibrationWorker(QThread):
     # Segnale emesso ad ogni chunk ricevuto (16 canali x 125 campioni)
