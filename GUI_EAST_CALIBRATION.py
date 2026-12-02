@@ -21,7 +21,7 @@ from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qt5agg import NavigationToolbar2QT as NavigationToolbar
 import pyqtgraph as pg
 
-import resources_EAST  # Resource file compilato da .qrc
+import resources_EAST  # Resource file compiled from .qrc
 
 from calibration_worker import CalibrationWorker
 from calibration_engine import (
@@ -136,7 +136,7 @@ class Ui(QtWidgets.QMainWindow):
         uic.loadUi(ui_file, self)
         self.setWindowIcon(QtGui.QIcon(':/icons/Icons/lightning-bolt.png'))
         
-        # ── CONFIGURAZIONE SCHERMATA MULTIPAGINA ──────────────────────────────
+        # ── MULTI-PAGE SCREEN CONFIGURATION ──────────────────────────────
         self.main_standard_widget = self.centralwidget
         self.stackedWidget = QtWidgets.QStackedWidget(self)
         self.stackedWidget.addWidget(self.main_standard_widget)
@@ -151,7 +151,7 @@ class Ui(QtWidgets.QMainWindow):
         
         self.setCentralWidget(self.stackedWidget)
 
-        # ── VARIABILI DI STATO E CALIBRAZIONE ──────────────────────────────────
+        # ── STATE AND CALIBRATION VARIABLES ──────────────────────────────────
         self.fileName = ''
         self.saveDirectory = os.getcwd()
         self.stop = 1
@@ -168,7 +168,7 @@ class Ui(QtWidgets.QMainWindow):
         self.calib_mode_active = None  # 'read' or 'stim'
         self.emg_recording_worker = None
 
-        # Porte COM
+        # COM ports
         ports = serial.tools.list_ports.comports()
         listPorts = [p.device for p in ports]
         self.comBox.setEditable(True)
@@ -178,7 +178,7 @@ class Ui(QtWidgets.QMainWindow):
         else:
             self.statusbar.showMessage('No COM ports found')
 
-        # ---------- CONNESSIONI GUI STANDARD ----------
+        # ---------- STANDARD GUI CONNECTIONS ----------
         self.saveDirectoryButton.clicked.connect(self.onSaveDirectoryButtonClicked)
         self.connectButton.clicked.connect(self.onConnectButtonClicked)
         self.disconnectButton.clicked.connect(self.onDisconnectButtonClicked)
@@ -356,7 +356,7 @@ class Ui(QtWidgets.QMainWindow):
         ):
             widget.setSuffix(suffix)
         params_form.addRow("Total Electrodes", self.stimTotalElectrodesSpin)
-        params_form.addRow("Turns per Current (Giri)", self.stimGiriSpin)
+        params_form.addRow("Turns per Current (Turns)", self.stimGiriSpin)
         params_form.addRow("Start Current (mA)", self.stimStartCurrentSpin)
         params_form.addRow("Current Step (mA)", self.stimCurrentStepSpin)
         params_form.addRow("Max Current Steps", self.stimMaxRoundsSpin)
@@ -544,7 +544,7 @@ class Ui(QtWidgets.QMainWindow):
 
         sequence_box = QtWidgets.QGroupBox("Trial sequence")
         sequence_box.setToolTip(
-            "Le caselle 1-8 impostano rispettivamente i bit 0-7 del parametro trialSeq."
+            "Checkboxes 1–8 respectively set bits 0–7 of the trialSeq parameter."
         )
         sequence_layout = QtWidgets.QHBoxLayout(sequence_box)
         self.stimulationTrialSequenceBoxes = []
@@ -552,7 +552,7 @@ class Ui(QtWidgets.QMainWindow):
             checkbox = QtWidgets.QCheckBox(str(index + 1), sequence_box)
             checkbox.setObjectName(f"stimulationSeq{index + 1}CheckBox")
             checkbox.setChecked(getattr(self, f"seq{index + 1}CheckBox").isChecked())
-            checkbox.setToolTip(f"Imposta il bit {index} di trialSeq.")
+            checkbox.setToolTip(f"Set bit {index} of the trialSeq parameter.")
             sequence_layout.addWidget(checkbox)
             self.stimulationTrialSequenceBoxes.append(checkbox)
         left_column.addWidget(sequence_box)
@@ -904,7 +904,7 @@ class Ui(QtWidgets.QMainWindow):
             self.manualButton.setChecked(True)
 
     def send_start_EMG_command(self):
-        """Invia il pacchetto seriale di configurazione a 25 byte al firmware STM32."""
+        """Send the 25-byte serial configuration packet to the STM32 firmware."""
         commnadSize = 25
         stimFreqDataSet = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 35, 40, 45, 50, 55, 60, 65, 70, 80, 90, 100])
         stimDurDataSet = np.array([100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400, 425, 450, 475, 500, 525, 550, 575, 600, 625, 650, 675, 700, 750, 800, 850, 900, 950, 1000])
@@ -960,11 +960,11 @@ class Ui(QtWidgets.QMainWindow):
         
         self.serialPort.write(struct.pack("{0}B".format(len(sendConfstring)), *sendConfstring))
 
-    # ── LOGICA CALIBRAZIONE DI LETTURA (EMG READ) ───────────────────────────
+    # ── EMG READ CALIBRATION LOGIC ───────────────────────────
     def start_read_calibration(self):
-        """Avvia la registrazione EMG a 16 canali e apre la finestra con il grafico in tempo reale."""
+        """Start EMG calibration and open the real-time plot window."""
         if not hasattr(self, 'serialPort') or self.serialPort is None or not self.serialPort.is_open:
-            QMessageBox.critical(self, "Error", "Hardware EAST non connesso! Connettere la porta COM prima di proseguire.")
+            QMessageBox.critical(self, "Error", "EAST hardware not connected! Please connect the COM port before proceeding.")
             return
 
         self.getParameters()
@@ -1263,11 +1263,11 @@ class Ui(QtWidgets.QMainWindow):
         )
         self.set_read_feedback("error", str(error))
 
-    # ── LOGICA CALIBRAZIONE STIMOLAZIONE ────────────────────────────────────
+    # ── STIMULATION CALIBRATION LOGIC ────────────────────────────────────
     def start_stim_calibration(self):
         """Starts the sequential radial and median nerve calibration."""
         if not hasattr(self, 'serialPort') or self.serialPort is None or not self.serialPort.is_open:
-            QMessageBox.critical(self, "Error", "Hardware EAST non connesso!")
+            QMessageBox.critical(self, "Error", "EAST hardware not connected!")
             return
 
         self.getParameters()
@@ -1888,7 +1888,7 @@ class Ui(QtWidgets.QMainWindow):
         self.lbl_rad_res.setText(f"Radial Electrode: El {rad_el + 1}")
         self.lbl_med_res.setText(f"Median Electrode: El {med_el + 1}")
 
-        # Aggiornamento Grafico Ausiliario 2 (Risposte Evocate)
+        # Update the auxiliary plots with the provided data
         self.pw_stim_response.clear()
         electrodes = aux_plot_data.get('electrodes', np.arange(1, 9))
         ecr_resp = aux_plot_data.get('ecr_responses', np.zeros(8))
@@ -1917,7 +1917,7 @@ class Ui(QtWidgets.QMainWindow):
             self.stimStatusLabel.setText(f"Stimulation Status: Error - {err_msg}")
         QMessageBox.critical(self, "Calibration Error", f"An error occurred: {err_msg}")
 
-    # ── METODI GUI STANDARD ──────────────────────────────────────────────────
+    # ── STANDARD GUI METHODS ──────────────────────────────────────────────────
     def setFileName(self):
         subject = str(self.subjectBox.value())
         if len(subject) < 2: subject = '0' + subject
