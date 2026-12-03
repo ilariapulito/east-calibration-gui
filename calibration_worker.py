@@ -8,6 +8,7 @@ class CalibrationWorker(QThread):
     # Segnale emesso ad ogni chunk ricevuto (16 canali x 125 campioni)
     signal_chunk = pyqtSignal(np.ndarray)
     signal_error = pyqtSignal(str)
+    signal_started = pyqtSignal(float)
 
     def __init__(self, ui=None, parent=None):
         super().__init__(parent)
@@ -41,6 +42,7 @@ class CalibrationWorker(QThread):
             # Resetta il buffer ed invia il comando di avvio streaming alla scheda STM32
             self.ui.serialPort.reset_input_buffer()
             self.ui.send_start_EMG_command()
+            self.signal_started.emit(time.monotonic())
 
             while self.is_running:
                 if self.ui.serialPort.in_waiting >= bytes_per_chunk:
