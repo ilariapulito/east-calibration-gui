@@ -329,9 +329,16 @@ class Ui(QtWidgets.QMainWindow):
 
         params_box = QtWidgets.QGroupBox("2. Electrode & Current Round Parameters")
         params_form = QtWidgets.QFormLayout(params_box)
-        self.stimTotalElectrodesSpin = QtWidgets.QSpinBox(params_box)
-        self.stimTotalElectrodesSpin.setRange(2, 8)
-        self.stimTotalElectrodesSpin.setValue(6)
+        active_channels_widget = QtWidgets.QWidget(params_box)
+        active_channels_layout = QtWidgets.QGridLayout(active_channels_widget)
+        active_channels_layout.setContentsMargins(0, 0, 0, 0)
+        self.stimActiveElectrodeChecks = []
+        for index in range(8):
+            checkbox = QtWidgets.QCheckBox(f"Ch {index + 1}", active_channels_widget)
+            checkbox.setChecked(index < 6)
+            self.stimActiveElectrodeChecks.append(checkbox)
+            active_channels_layout.addWidget(checkbox, index // 4, index % 4)
+        params_form.addRow("Connected stimulation channels", active_channels_widget)
         self.stimGiriSpin = QtWidgets.QSpinBox(params_box)
         self.stimGiriSpin.setRange(1, 10)
         self.stimGiriSpin.setValue(2)
@@ -362,7 +369,6 @@ class Ui(QtWidgets.QMainWindow):
             (self.stimCurrentStepSpin, " mA"),
         ):
             widget.setSuffix(suffix)
-        params_form.addRow("Total Electrodes", self.stimTotalElectrodesSpin)
         params_form.addRow("Turns per Current (Giri)", self.stimGiriSpin)
         params_form.addRow("Start Current (mA)", self.stimStartCurrentSpin)
         params_form.addRow("Current Step (mA)", self.stimCurrentStepSpin)
@@ -403,15 +409,15 @@ class Ui(QtWidgets.QMainWindow):
 
         self.stimGuidanceBanner = QtWidgets.QLabel(
             "Enter distinct ECR/FCR channels manually or use lecture calibration. "
-            "Stimulation searches only the median nerve via FCR, across all configured "
-            "electrodes. Arm pronated, flat & relaxed."
+            "Select the connected stimulation channels; the median nerve search uses "
+            "only those channels via FCR. Arm pronated, flat & relaxed."
         )
         self.stimGuidanceBanner.setObjectName("stimGuidanceBanner")
         self.stimGuidanceBanner.setWordWrap(True)
         self.stimStatusLabel = self.stimGuidanceBanner
         right.addWidget(self.stimGuidanceBanner)
 
-        self.lbl_med_status = QtWidgets.QGroupBox("Median Nerve (FCR — All Electrodes)")
+        self.lbl_med_status = QtWidgets.QGroupBox("Median Nerve (FCR — Selected Channels)")
         median_layout = QtWidgets.QVBoxLayout(self.lbl_med_status)
         self.lbl_med_res = QtWidgets.QLabel("Waiting...")
         self.lbl_med_res.setWordWrap(True)
@@ -1273,9 +1279,19 @@ class Ui(QtWidgets.QMainWindow):
             )
             return
 
-        total_electrodes = self.stimTotalElectrodesSpin.value()
+        median_els = [
+            index + 1
+            for index, checkbox in enumerate(self.stimActiveElectrodeChecks)
+            if checkbox.isChecked()
+        ]
+        if not median_els:
+            QMessageBox.warning(
+                self, "No stimulation channels selected",
+                "Select at least one connected stimulation channel.",
+            )
+            return
+
         n_giri = self.stimGiriSpin.value()
-        median_els = list(range(1, total_electrodes + 1))
         expected_stimuli = len(median_els) * n_giri
         max_time_on_s = (
             (expected_stimuli - 1) * int(isi_s)
@@ -1328,7 +1344,6 @@ class Ui(QtWidgets.QMainWindow):
         self.stim_round_grids = {"median": None}
         self.stim_calibration_state = {
             "median_els": median_els,
-            "total_electrodes": total_electrodes,
             "n_giri": n_giri,
             "start_current": start_current,
             "current_step": current_step,
@@ -1373,7 +1388,7 @@ class Ui(QtWidgets.QMainWindow):
         current_ma = state["current_ma"]
         round_number = state["round_idx"] + 1
         role = "Median Nerve (FCR)"
-        channel_range = f"El. {active_els[0]}–{active_els[-1]}"
+        channel_list = ", ".join(str(channel) for channel in active_els)
         expected_stimuli = len(active_els) * state["n_giri"]
         time_on_s = (
             int((expected_stimuli - 1) * state["isi_s"])
@@ -1417,7 +1432,7 @@ class Ui(QtWidgets.QMainWindow):
         self.calib_mode_active = "stim_round"
         self.lbl_med_res.setText("Searching...")
         self.stimGuidanceBanner.setText(
-            f"Testing {role} ({channel_range}) | Round {round_number}/"
+            f"Testing {role} (channels {channel_list}) | Round {round_number}/"
             f"{state['max_rounds']} at {current_ma:.1f} mA | "
             f"{time_off_s}s OFF, then ON for {time_on_s}s — "
             "Stay still while pulsing..."
