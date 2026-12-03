@@ -35,32 +35,22 @@ flowchart TD
         N --> O{Parametri ammessi<br/>e canali ECR/FCR distinti?}
         O -- No --> O1[Correggere i parametri]
         O1 --> N
-        O -- Sì --> P[Iniziare ricerca Radiale/ECR<br/>sugli elettrodi 1..n/2 arrotondato per difetto]
-        P --> Q[Applicare gli impulsi al livello di corrente<br/>e acquisire i 16 canali EMG]
+        O -- Sì --> P[Iniziare ricerca Mediana/FCR<br/>su tutti gli elettrodi 1..n]
+        P --> P1[Avviare acquisizione EMG<br/>e attendere 3 s senza stimolazione]
+        P1 --> Q[Applicare gli impulsi al livello di corrente<br/>e acquisire i 16 canali EMG]
         Q --> R[Terminare il round e analizzare<br/>le risposte evocate]
-        R --> S{Risposta valida<br/>sul canale ECR o vicino?}
-        S -- Sì --> T[Memorizzare elettrodo Radiale/ECR]
+        R --> S{Risposta valida<br/>sul canale FCR o vicino?}
+        S -- Sì --> T[Memorizzare elettrodo Mediano/FCR]
         S -- No --> U{Ci sono altri round<br/>entro il limite di corrente?}
         U -- Sì --> V[Aumentare la corrente]
         V --> Q
-        U -- No --> W[Radiale/ECR non trovato<br/>eventuale rotazione del bracciale]
-        T --> X[Iniziare ricerca Mediana/FCR<br/>sugli elettrodi floor(n/2)+1..n]
-        W --> X
-        X --> Y[Applicare gli impulsi al livello di corrente<br/>e acquisire i 16 canali EMG]
-        Y --> Z[Terminare il round e analizzare<br/>le risposte evocate]
-        Z --> AA{Risposta valida<br/>sul canale FCR o vicino?}
-        AA -- Sì --> AB[Memorizzare elettrodo Mediano/FCR]
-        AA -- No --> AC{Ci sono altri round<br/>entro il limite di corrente?}
-        AC -- Sì --> AD[Aumentare la corrente]
-        AD --> Y
-        AC -- No --> AE[Mediano non trovato<br/>eventuale rotazione del bracciale]
+        U -- No --> W[Mediano non trovato<br/>eventuale rotazione del bracciale]
     end
 
-    AB --> AF[Salvare round e risultati<br/>concludere la calibrazione]
-    AE --> AF
+    T --> AF[Salvare round e risultati<br/>concludere la calibrazione]
+    W --> AF
     AF --> AG([Fine])
     Q -. Interruzione manuale .-> AH[Arrestare la stimolazione<br/>e salvare il round acquisito]
-    Y -. Interruzione manuale .-> AH
     AH --> AG
 ```
 
@@ -73,14 +63,15 @@ flowchart TD
   della sequenza.
 - I canali ECR e FCR vengono scelti in base all'energia di attivazione; se
   coincidono, viene selezionato un canale FCR alternativo.
-- Gli elettrodi sono divisi in due gruppi: il primo per Radiale/ECR e il
-  secondo per Mediana/FCR. La dimensione dei gruppi dipende dal numero totale
-  di elettrodi configurato.
+- La calibrazione di stimolazione cerca solo il nervo mediano, usando il canale
+  FCR e tutti gli elettrodi configurati. Il canale ECR resta visibile e viene
+  escluso dalla ricerca sui canali vicini.
 - La ricerca di stimolazione valuta le risposte sul canale principale prima
   di ricorrere ai canali vicini. Ogni round viene salvato.
-- A ogni round la GUI abilita automaticamente la prima finestra ON e calcola
-  `timeON` dalla durata del round (elettrodi attivi, giri e ISI), con un
-  secondo aggiuntivo per consentire l'arresto ordinato.
+- Ogni round inizia con 3 secondi senza stimolazione (`timeOFF=3`), poi attiva
+  la finestra ON. La durata ON è calcolata dall'ultimo impulso previsto
+  (elettrodi attivi, giri e ISI), con un secondo aggiuntivo per fermarsi prima
+  del successivo intervallo.
 - Corrente, incremento, numero massimo di round, ISI e pulse width sono
   configurabili; l'ISI deve essere espresso in secondi interi e la corrente
   non può superare il limite del dispositivo (20 mA).

@@ -4,6 +4,7 @@ import PyQt5
 import sys
 
 import os
+import math
 import serial
 import numpy as np
 import operator
@@ -40,6 +41,9 @@ OFFSET_BRACELET_CH = [0.0] * 16
 ENV_SMOOTH_MS = 200      
 ENV_PERCENTILE = 75      
 ONSET_THRESHOLD = 1.5    
+STIMULATION_INITIAL_DELAY_S = 3
+STIMULATION_POST_LAST_PULSE_MARGIN_S = 1
+STIMULATION_INTER_ROUND_INTERVAL_S = 5
 
 try:
     os.chdir(sys._MEIPASS)
@@ -153,7 +157,10 @@ class Ui(QtWidgets.QMainWindow):
 
         # ── VARIABILI DI STATO E CALIBRAZIONE ──────────────────────────────────
         self.fileName = ''
-        self.saveDirectory = os.getcwd()
+        self.saveDirectory = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), os.pardir, "DATA")
+        )
+        os.makedirs(self.saveDirectory, exist_ok=True)
         self.stop = 1
 
         self.calibrated_ecr = None
@@ -348,7 +355,7 @@ class Ui(QtWidgets.QMainWindow):
         self.stimulationCalibrationIsi.setRange(0.5, 10.0)
         self.stimulationCalibrationIsi.setSingleStep(0.5)
         self.stimulationCalibrationIsi.setDecimals(1)
-        self.stimulationCalibrationIsi.setValue(1.0)
+        self.stimulationCalibrationIsi.setValue(5.0)
         self.stimulationCalibrationIsi.setSuffix(" s")
         for widget, suffix in (
             (self.stimStartCurrentSpin, " mA"),
@@ -396,27 +403,20 @@ class Ui(QtWidgets.QMainWindow):
 
         self.stimGuidanceBanner = QtWidgets.QLabel(
             "Enter distinct ECR/FCR channels manually or use lecture calibration. "
-            "Arm pronated, flat & relaxed."
+            "Stimulation searches only the median nerve via FCR, across all configured "
+            "electrodes. Arm pronated, flat & relaxed."
         )
         self.stimGuidanceBanner.setObjectName("stimGuidanceBanner")
         self.stimGuidanceBanner.setWordWrap(True)
         self.stimStatusLabel = self.stimGuidanceBanner
         right.addWidget(self.stimGuidanceBanner)
 
-        cards = QtWidgets.QHBoxLayout()
-        self.lbl_rad_status = QtWidgets.QGroupBox("Radial Nerve (ECR — 1st Half)")
-        radial_layout = QtWidgets.QVBoxLayout(self.lbl_rad_status)
-        self.lbl_rad_res = QtWidgets.QLabel("Waiting...")
-        self.lbl_rad_res.setWordWrap(True)
-        radial_layout.addWidget(self.lbl_rad_res)
-        self.lbl_med_status = QtWidgets.QGroupBox("Median Nerve (FCR — 2nd Half)")
+        self.lbl_med_status = QtWidgets.QGroupBox("Median Nerve (FCR — All Electrodes)")
         median_layout = QtWidgets.QVBoxLayout(self.lbl_med_status)
         self.lbl_med_res = QtWidgets.QLabel("Waiting...")
         self.lbl_med_res.setWordWrap(True)
         median_layout.addWidget(self.lbl_med_res)
-        cards.addWidget(self.lbl_rad_status)
-        cards.addWidget(self.lbl_med_status)
-        right.addLayout(cards)
+        right.addWidget(self.lbl_med_status)
 
         plots_toolbar = QtWidgets.QHBoxLayout()
         plots_toolbar.addStretch()
@@ -434,15 +434,12 @@ class Ui(QtWidgets.QMainWindow):
         scroll.setWidgetResizable(True)
         plot_content = QtWidgets.QWidget()
         plot_layout = QtWidgets.QVBoxLayout(plot_content)
-        self.stim_radial_grid_widget = pg.GraphicsLayoutWidget()
-        self.stim_radial_grid_widget.setMinimumHeight(300)
         self.stim_median_grid_widget = pg.GraphicsLayoutWidget()
         self.stim_median_grid_widget.setMinimumHeight(300)
         self.pw_stim_raw_stacked = pg.PlotWidget()
         self.pw_stim_raw_stacked.setMinimumHeight(360)
         self.pw_stim_raw_stacked.setBackground("w")
         for caption, widget in (
-            ("Epoch grid 5–30 ms — Radial / Extensor (ECR)", self.stim_radial_grid_widget),
             ("Epoch grid 5–30 ms — Median / Flexor (FCR)", self.stim_median_grid_widget),
             ("16 Raw Channels (Stacked)", self.pw_stim_raw_stacked),
         ):
@@ -458,7 +455,7 @@ class Ui(QtWidgets.QMainWindow):
         self.stim_round_timer = QtCore.QTimer(self)
         self.stim_round_timer.setSingleShot(True)
         self.stim_round_timer.timeout.connect(self.finish_stimulation_round)
-        self.stim_round_grids = {"radial": None, "median": None}
+        self.stim_round_grids = {"median": None}
         self.stim_calibration_state = None
 
     def setup_legacy_stimulation_calibration_page_ui(self):
@@ -1010,15 +1007,11 @@ class Ui(QtWidgets.QMainWindow):
             and self.stim_calib_plot_window.isVisible()
         ):
             fs = self.params.get("fs", 2000)
-            ecr_channel = self.params["ecrChannel"]
             fcr_channel = self.params["fcrChannel"]
             time_vec = np.linspace(0, 1, fs)
             self.stim_calib_plot_window.updateSeparatePlot(
                 x_to_plot=time_vec,
-                y_to_plot=[
-                    chunk_16ch[ecr_channel, :],
-                    chunk_16ch[fcr_channel, :],
-                ],
+                y_to_plot=[chunk_16ch[fcr_channel, :]],
                 additional_x=time_vec,
                 additional_y=[],
             )
@@ -1265,7 +1258,7 @@ class Ui(QtWidgets.QMainWindow):
 
     # ── LOGICA CALIBRAZIONE STIMOLAZIONE ────────────────────────────────────
     def start_stim_calibration(self):
-        """Starts the sequential radial and median nerve calibration."""
+        """Starts stimulation calibration for the median nerve."""
         if not hasattr(self, 'serialPort') or self.serialPort is None or not self.serialPort.is_open:
             QMessageBox.critical(self, "Error", "Hardware EAST non connesso!")
             return
@@ -1281,13 +1274,12 @@ class Ui(QtWidgets.QMainWindow):
             return
 
         total_electrodes = self.stimTotalElectrodesSpin.value()
-        half = total_electrodes // 2
         n_giri = self.stimGiriSpin.value()
-        radial_els = list(range(1, half + 1))
-        median_els = list(range(half + 1, total_electrodes + 1))
-        max_time_on_s = max(
-            (len(electrodes) * n_giri + 1) * int(isi_s) + 1
-            for electrodes in (radial_els, median_els)
+        median_els = list(range(1, total_electrodes + 1))
+        expected_stimuli = len(median_els) * n_giri
+        max_time_on_s = (
+            (expected_stimuli - 1) * int(isi_s)
+            + STIMULATION_POST_LAST_PULSE_MARGIN_S
         )
         if max_time_on_s > 255:
             QMessageBox.warning(
@@ -1333,9 +1325,8 @@ class Ui(QtWidgets.QMainWindow):
             )
             return
 
-        self.stim_round_grids = {"radial": None, "median": None}
+        self.stim_round_grids = {"median": None}
         self.stim_calibration_state = {
-            "radial_els": radial_els,
             "median_els": median_els,
             "total_electrodes": total_electrodes,
             "n_giri": n_giri,
@@ -1347,16 +1338,12 @@ class Ui(QtWidgets.QMainWindow):
             "phase": self.params["stimPhase"],
             "ecr_channel": self.params["ecrChannel"],
             "fcr_channel": self.params["fcrChannel"],
-            "nerve": "radial",
+            "nerve": "median",
             "round_idx": 0,
             "current_ma": start_current,
         }
-        self.calibrated_radial_el = None
         self.calibrated_median_el = None
-        self.lbl_rad_res.setText("Searching...")
-        self.lbl_med_res.setText("Waiting...")
-        self.stim_radial_grid_widget.clear()
-        self.stim_radial_grid_widget.addLabel("No evaluated round yet", row=0, col=0)
+        self.lbl_med_res.setText("Searching...")
         self.stim_median_grid_widget.clear()
         self.stim_median_grid_widget.addLabel("No evaluated round yet", row=0, col=0)
         self.pw_stim_raw_stacked.clear()
@@ -1367,9 +1354,12 @@ class Ui(QtWidgets.QMainWindow):
         self.toggleStimPlotsBtn.setVisible(True)
         if self.stim_calib_plot_window is not None:
             self.stim_calib_plot_window.close()
-        self.stim_calib_plot_window = AnotherWindow(num_ch=2)
+        self.stim_calib_plot_window = AnotherWindow(
+            num_ch=1,
+            channel_labels=["FCR"],
+        )
         self.stim_calib_plot_window.setWindowTitle(
-            "Stimulation Calibration - ECR/FCR EMG"
+            "Median Nerve Stimulation Calibration - FCR EMG"
         )
         self.stim_calib_plot_window.show()
         self._start_stimulation_round()
@@ -1382,18 +1372,37 @@ class Ui(QtWidgets.QMainWindow):
         active_els = state[f"{nerve}_els"]
         current_ma = state["current_ma"]
         round_number = state["round_idx"] + 1
-        role = "Radial Nerve (ECR)" if nerve == "radial" else "Median Nerve (FCR)"
+        role = "Median Nerve (FCR)"
         channel_range = f"El. {active_els[0]}–{active_els[-1]}"
-        duration_ms = int(
-            (len(active_els) * state["n_giri"] + 1) * state["isi_s"] * 1000
+        expected_stimuli = len(active_els) * state["n_giri"]
+        time_on_s = (
+            int((expected_stimuli - 1) * state["isi_s"])
+            + STIMULATION_POST_LAST_PULSE_MARGIN_S
         )
-        time_on_s = (duration_ms + 999) // 1000 + 1
+        if state["round_idx"] == 0:
+            time_off_s = STIMULATION_INITIAL_DELAY_S
+        else:
+            target_stimulus_at = state.get("next_stimulus_at")
+            if target_stimulus_at is None:
+                self.on_stimulation_round_error(
+                    "The next stimulation time was not set."
+                )
+                return
+            remaining_s = target_stimulus_at - time.monotonic()
+            time_off_s = max(0, int(math.floor(remaining_s + 0.5)))
+            if remaining_s > 0:
+                time_off_s = max(1, time_off_s)
+            state.pop("next_stimulus_at", None)
+        state["current_time_off_s"] = time_off_s
+        state.pop("round_started_at", None)
+        duration_ms = (time_off_s + time_on_s) * 1000
         self.params.update({
             "stimulationCalibration": True,
             "mode": "CON",
             "emgChannels": 16,
-            "trialSeq": 1,
+            "trialSeq": 2,
             "timeON": time_on_s,
+            "timeOFF": time_off_s,
             "stimAmplitude": [
                 current_ma if electrode in active_els else 0.0
                 for electrode in range(1, 9)
@@ -1406,21 +1415,26 @@ class Ui(QtWidgets.QMainWindow):
         })
         self.calib_emg_chunks = []
         self.calib_mode_active = "stim_round"
-        if nerve == "radial":
-            self.lbl_rad_res.setText("Searching...")
-        else:
-            self.lbl_med_res.setText("Searching...")
+        self.lbl_med_res.setText("Searching...")
         self.stimGuidanceBanner.setText(
             f"Testing {role} ({channel_range}) | Round {round_number}/"
             f"{state['max_rounds']} at {current_ma:.1f} mA | "
-            f"ON window {time_on_s}s — "
+            f"{time_off_s}s OFF, then ON for {time_on_s}s — "
             "Stay still while pulsing..."
         )
         self.calib_worker = CalibrationWorker(ui=self)
         self.calib_worker.signal_chunk.connect(self.on_calibration_chunk_received)
         self.calib_worker.signal_error.connect(self.on_stimulation_round_error)
+        self.calib_worker.signal_started.connect(
+            self.on_stimulation_round_started
+        )
         self.calib_worker.start()
         self.stim_round_timer.start(duration_ms)
+
+    def on_stimulation_round_started(self, started_at):
+        state = self.stim_calibration_state
+        if state is not None:
+            state["round_started_at"] = started_at
 
     def stop_stim_calibration(self):
         """Immediately aborts the current round and sends the firmware stop command."""
@@ -1477,12 +1491,13 @@ class Ui(QtWidgets.QMainWindow):
             np.hstack(self.calib_emg_chunks)
             if self.calib_emg_chunks else np.empty((16, 0), dtype=float)
         )
+        self.calib_emg_chunks = []
         fs = self.params.get("fs", 2000)
         nerve = state["nerve"]
         active_els = state[f"{nerve}_els"]
-        target_ch = state["ecr_channel"] if nerve == "radial" else state["fcr_channel"]
-        other_ch = state["fcr_channel"] if nerve == "radial" else state["ecr_channel"]
-        role_name = "Extensor" if nerve == "radial" else "Flexor"
+        target_ch = state["fcr_channel"]
+        other_ch = state["ecr_channel"]
+        role_name = "Flexor (Median)"
         try:
             if emg_raw_16ch.shape[1] == 0:
                 result = {
@@ -1511,61 +1526,97 @@ class Ui(QtWidgets.QMainWindow):
             self.on_stimulation_round_error(str(e))
             return
 
-        self.save_stimulation_round(
-            emg_raw_16ch, fs, state, nerve, active_els, result
-        )
         grid_data = result.get("grid_data")
         self.stim_round_grids[nerve] = grid_data
-        self.update_stimulation_assistive_plots(grid_data, emg_raw_16ch, fs, state)
 
         if result["found"]:
+            self.save_stimulation_round(
+                emg_raw_16ch, fs, state, nerve, active_els, result
+            )
+            self.update_stimulation_assistive_plots(
+                grid_data, emg_raw_16ch, fs, state
+            )
             chosen_el = result["chosen_el"]
             chosen_ch = result["chosen_ch"]
-            if nerve == "radial":
-                self.calibrated_radial_el = chosen_el
-                self.lbl_rad_res.setText(
-                    f"LOCKED: El. {chosen_el} at {state['current_ma']:.1f} mA "
-                    f"(Ch {chosen_ch + 1})"
-                )
-                state.update({
-                    "nerve": "median",
-                    "round_idx": 0,
-                    "current_ma": state["start_current"],
-                })
-                self.lbl_med_res.setText("Searching...")
-                self._start_stimulation_round()
-                return
             self.calibrated_median_el = chosen_el
             self.lbl_med_res.setText(
                 f"LOCKED: El. {chosen_el} at {state['current_ma']:.1f} mA "
                 f"(Ch {chosen_ch + 1})"
             )
             self._finish_stimulation_calibration(
-                "Calibration complete. Radial and median responses locked."
+                f"Median nerve response locked at electrode {chosen_el}."
             )
             return
 
         next_round_idx = state["round_idx"] + 1
         next_current = state["start_current"] + next_round_idx * state["current_step"]
         if next_round_idx < state["max_rounds"] and next_current <= 20.0:
+            round_started_at = state.get("round_started_at")
+            if round_started_at is None:
+                self.save_stimulation_round(
+                    emg_raw_16ch, fs, state, nerve, active_els, result
+                )
+                self.on_stimulation_round_error(
+                    "The stimulation start time was not recorded; "
+                    "cannot schedule the next current at the requested interval."
+                )
+                return
+            expected_stimuli = len(active_els) * state["n_giri"]
+            last_stimulus_at = (
+                round_started_at
+                + state["current_time_off_s"]
+                + (expected_stimuli - 1) * state["isi_s"]
+            )
+            next_round_start_at = (
+                last_stimulus_at + STIMULATION_INTER_ROUND_INTERVAL_S
+            )
+            completed_round_state = state.copy()
+            completed_round_params = self.params.copy()
             state["round_idx"] = next_round_idx
             state["current_ma"] = next_current
-            self._start_stimulation_round()
-        elif nerve == "radial":
-            self.lbl_rad_res.setText("Not found (Rotate cuff)")
-            state.update({
-                "nerve": "median",
-                "round_idx": 0,
-                "current_ma": state["start_current"],
-            })
-            self.lbl_med_res.setText("Searching...")
-            self._start_stimulation_round()
+            self._schedule_next_stimulation_round(next_round_start_at)
+            self.save_stimulation_round(
+                emg_raw_16ch,
+                fs,
+                completed_round_state,
+                nerve,
+                active_els,
+                result,
+                params=completed_round_params,
+            )
+            self.update_stimulation_assistive_plots(
+                grid_data, emg_raw_16ch, fs, completed_round_state
+            )
         else:
+            self.save_stimulation_round(
+                emg_raw_16ch, fs, state, nerve, active_els, result
+            )
+            self.update_stimulation_assistive_plots(
+                grid_data, emg_raw_16ch, fs, state
+            )
             self.lbl_med_res.setText("Not found (Rotate cuff)")
             self._finish_stimulation_calibration(
                 "Maximum current reached without selective response. "
                 "Rotate cuff if needed."
             )
+
+    def _schedule_next_stimulation_round(self, target_start_at):
+        remaining_s = target_start_at - time.monotonic()
+        state = self.stim_calibration_state
+        if state is None:
+            return
+        state["next_stimulus_at"] = target_start_at
+        if remaining_s <= 0:
+            self.statusbar.showMessage(
+                "The 5-second target has passed; starting the next "
+                "recording and stimulation now."
+            )
+        else:
+            self.statusbar.showMessage(
+                "Starting the next recording now; first stimulus in "
+                f"approximately {remaining_s:.1f} seconds."
+            )
+        self._start_stimulation_round()
 
     def _finish_stimulation_calibration(self, message):
         self._stop_stimulation_worker()
@@ -1575,7 +1626,9 @@ class Ui(QtWidgets.QMainWindow):
         self.startStimCalibBtn.setEnabled(True)
         self.stimGuidanceBanner.setText(message)
 
-    def save_stimulation_round(self, emg_raw_16ch, fs, state, nerve, active_els, result):
+    def save_stimulation_round(
+        self, emg_raw_16ch, fs, state, nerve, active_els, result, params=None
+    ):
         date_prefix = date.today().strftime("%Y%m%d")
         current = f"{state['current_ma']:.1f}"
         electrodes = "-".join(str(el) for el in active_els)
@@ -1597,7 +1650,7 @@ class Ui(QtWidgets.QMainWindow):
             data = {
                 "emgRaw": emg_raw_16ch,
                 "fs_EMG": fs,
-                "params": self.params,
+                "params": self.params if params is None else params,
                 "nerve": nerve,
                 "activeElectrodes": active_els,
                 "round": state["round_idx"] + 1,
@@ -1634,19 +1687,13 @@ class Ui(QtWidgets.QMainWindow):
         )
 
     def update_stimulation_assistive_plots(self, grid_data, raw, fs, state):
-        nerve = state["nerve"]
-        widget = (
-            self.stim_radial_grid_widget
-            if nerve == "radial" else self.stim_median_grid_widget
-        )
         self.render_stimulation_epoch_grid(
-            widget,
+            self.stim_median_grid_widget,
             grid_data,
-            "radial" if nerve == "radial" else "median",
         )
         self.render_stimulation_raw_plot(grid_data, raw, fs, state)
 
-    def render_stimulation_epoch_grid(self, widget, grid_data, nerve):
+    def render_stimulation_epoch_grid(self, widget, grid_data):
         widget.clear()
         if not grid_data:
             widget.addLabel("No evaluated round yet", row=0, col=0)
@@ -1673,7 +1720,7 @@ class Ui(QtWidgets.QMainWindow):
             selected_channel_index = 0
         selected_channel_index = min(selected_channel_index, epochs.shape[0] - 1)
 
-        selected_color = "#198754" if nerve == "radial" else "#dc3545"
+        selected_color = "#dc3545"
         for row in range(n_giri):
             for col, electrode in enumerate(active_els):
                 plot = widget.addPlot(row=row, col=col)
@@ -1748,23 +1795,14 @@ class Ui(QtWidgets.QMainWindow):
             0.5,
         )
         time_s = np.arange(raw.shape[1]) / fs
-        ecr_ch = state["ecr_channel"]
         fcr_ch = state["fcr_channel"]
-        radial_neighbors = set()
         median_neighbors = set()
-        for nerve, main_channel in (("radial", ecr_ch), ("median", fcr_ch)):
-            nerve_grid = self.stim_round_grids.get(nerve)
-            if nerve_grid:
-                analyzed = nerve_grid.get("analysed_channels", [])
-                neighbors = set(analyzed) - {main_channel}
-                if nerve == "radial":
-                    radial_neighbors = neighbors
-                else:
-                    median_neighbors = neighbors
+        median_grid = self.stim_round_grids.get("median")
+        if median_grid:
+            analyzed = median_grid.get("analysed_channels", [])
+            median_neighbors = set(analyzed) - {fcr_ch}
         for ch in range(16):
-            if ch == ecr_ch or ch in radial_neighbors:
-                color = "#198754" if ch == ecr_ch else "#71b88f"
-            elif ch == fcr_ch or ch in median_neighbors:
+            if ch == fcr_ch or ch in median_neighbors:
                 color = "#dc3545" if ch == fcr_ch else "#e58a91"
             else:
                 color = "#aeb7c2"
@@ -1772,7 +1810,7 @@ class Ui(QtWidgets.QMainWindow):
             plot.plot(
                 time_s,
                 raw[ch, :] + offset,
-                pen=pg.mkPen(color, width=1.5 if ch in (ecr_ch, fcr_ch) else 0.9),
+                pen=pg.mkPen(color, width=1.5 if ch == fcr_ch else 0.9),
             )
         ticks = [
             ((15 - ch) * step, f"Ch {ch + 1}")
@@ -2617,7 +2655,7 @@ class MatplotlibWindow(QtWidgets.QWidget):
         self.canvas.draw()
 
 class AnotherWindow(QtWidgets.QWidget):
-    def __init__(self, num_ch=2):
+    def __init__(self, num_ch=2, channel_labels=None):
         super().__init__()
         self.num_ch = num_ch
 
@@ -2641,7 +2679,11 @@ class AnotherWindow(QtWidgets.QWidget):
         self.data_lines = []
         self.data_adds = []
 
-        ch_labels = ['ECR', 'FCR'] + [f'Ch {i+1}' for i in range(2, num_ch)]
+        ch_labels = (
+            channel_labels
+            if channel_labels is not None
+            else ['ECR', 'FCR'] + [f'Ch {i+1}' for i in range(2, num_ch)]
+        )
 
         for i in range(num_ch):
             pw = pg.PlotWidget()

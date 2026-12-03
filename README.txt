@@ -14,7 +14,9 @@ Phase 1 - EMG Read Calibration (optional): The patient performs movements while 
 
 ✅ Match Verified: Assigns optimal ECR and FCR recording channels.
 
-Phase 2 - Stimulation Calibration: The operator can enter distinct ECR and FCR channels manually, without running Phase 1, then set pulse parameters and execute the sweep to identify target stimulation electrodes for radial and median nerve activation. Each round automatically enables the first stimulation window and calculates its ON duration from the active electrodes, turns, and ISI.
+Phase 2 - Stimulation Calibration: The operator can enter distinct ECR and FCR channels manually, without running Phase 1, then set pulse parameters and execute the sweep to identify stimulation electrodes for median nerve activation using the FCR channel across all configured electrodes. Each round records 3 seconds without stimulation, then enables the ON window. Its duration is calculated through the last expected pulse, plus a one-second margin.
+
+The ISI defaults to 5 seconds and can be changed in the interface. Data files are saved by default in the sibling `DATA` folder next to the project; the save-directory button can select a different folder.
 
 The flowchart for the read and stimulation calibration protocol is in
 FLOWCHART_CALIBRAZIONE.md.
