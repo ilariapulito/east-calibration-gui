@@ -79,6 +79,12 @@ def load_lecture_calibration_protocol(recording, file_path):
             )
         return protocol_values.astype(int)
 
+    if "nerve" in recording or "activeElectrodes" in recording:
+        raise ValueError(
+            "The selected .mat file belongs to stimulation calibration and "
+            "does not contain a lecture protocol."
+        )
+
     file_stem = os.path.splitext(os.path.basename(file_path))[0]
     candidates = re.findall(r"(?<!\d)[01]{4,}(?!\d)", file_stem)
     if len(candidates) != 1:
@@ -1177,7 +1183,19 @@ class Ui(QtWidgets.QMainWindow):
                     + ", ".join(missing_fields)
                 )
 
-            emg_raw_16ch = validate_emg_16_channels(recording["emgRaw"])
+            emg_raw = np.asarray(recording["emgRaw"], dtype=float)
+            params = np.asarray(recording.get("params", []))
+            if (
+                emg_raw.ndim == 2
+                and emg_raw.shape[0] == 17
+                and params.dtype.names
+                and "emgChannels" in params.dtype.names
+                and int(matlab_scalar(
+                    params["emgChannels"], "params.emgChannels"
+                )) == 16
+            ):
+                emg_raw = emg_raw[:16]
+            emg_raw_16ch = validate_emg_16_channels(emg_raw)
 
             fs_value = np.asarray(recording["fs_EMG"]).squeeze()
             if fs_value.ndim != 0:
@@ -1220,7 +1238,7 @@ class Ui(QtWidgets.QMainWindow):
             e.aux_plot_data["fs"] = fs
             self.update_assistive_plots(e.aux_plot_data)
             self.on_read_calibration_mismatch(e)
-            return True
+            return False
         except Exception as e:
             self.on_calibration_error(str(e))
             return False

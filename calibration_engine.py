@@ -110,7 +110,7 @@ def run_read_calibration(emg_raw_16ch: np.ndarray, protocol: np.ndarray, fs: flo
 
     env_mean = np.mean(env_all, axis=0)
     expected_count = int(len(protocol))
-    threshold =  0.7* (_find_optimal_threshold(env_mean, expected_count, fs))
+    threshold = _find_optimal_threshold(env_mean, expected_count, fs)
 
     # 3. Burst detection & protocol count check
     onsets, offsets = detect_bursts(env_mean, threshold, fs)
