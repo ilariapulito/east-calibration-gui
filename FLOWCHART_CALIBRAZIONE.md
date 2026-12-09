@@ -31,11 +31,11 @@ flowchart TD
     L --> M
 
     subgraph STIM[2. Calibrazione di stimolazione]
-        M --> N[Impostare elettrodi, giri per corrente,<br/>corrente iniziale e incremento, ISI e pulse width]
+        M --> N[Selezionare i canali di stimolazione collegati<br/>e impostare giri, corrente, ISI e pulse width]
         N --> O{Parametri ammessi<br/>e canali ECR/FCR distinti?}
         O -- No --> O1[Correggere i parametri]
         O1 --> N
-        O -- Sì --> P[Iniziare ricerca Mediana/FCR<br/>su tutti gli elettrodi 1..n]
+        O -- Sì --> P[Iniziare ricerca Mediana/FCR<br/>solo sui canali selezionati]
         P --> P1[Avviare acquisizione EMG<br/>e attendere 3 s senza stimolazione]
         P1 --> Q[Applicare gli impulsi al livello di corrente<br/>e acquisire i 16 canali EMG]
         Q --> R[Terminare il round e analizzare<br/>le risposte evocate]
@@ -64,13 +64,15 @@ flowchart TD
 - I canali ECR e FCR vengono scelti in base all'energia di attivazione; se
   coincidono, viene selezionato un canale FCR alternativo.
 - La calibrazione di stimolazione cerca solo il nervo mediano, usando il canale
-  FCR e tutti gli elettrodi configurati. Il canale ECR resta visibile e viene
-  escluso dalla ricerca sui canali vicini.
+  FCR e i canali di stimolazione selezionati (1-8). È possibile lasciare
+  deselezionati i canali non collegati, anche se si trovano tra canali attivi.
+  Solo i canali selezionati ricevono corrente; gli altri restano a zero.
+  Il canale ECR resta visibile e viene escluso dalla ricerca sui canali vicini.
 - La ricerca di stimolazione valuta le risposte sul canale principale prima
   di ricorrere ai canali vicini. Ogni round viene salvato.
 - Ogni round inizia con 3 secondi senza stimolazione (`timeOFF=3`), poi attiva
   la finestra ON. La durata ON è calcolata dall'ultimo impulso previsto
-  (elettrodi attivi, giri e ISI), con un secondo aggiuntivo per fermarsi prima
+  (canali selezionati, giri e ISI), con un secondo aggiuntivo per fermarsi prima
   del successivo intervallo.
 - Corrente, incremento, numero massimo di round, ISI e pulse width sono
   configurabili; l'ISI deve essere espresso in secondi interi e la corrente
