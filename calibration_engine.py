@@ -188,7 +188,7 @@ def run_read_calibration(emg_raw_16ch: np.ndarray, protocol: np.ndarray, fs: flo
     return ecr_ch, fcr_ch, aux_plot_data
 
 
-# Alias di compatibilità
+# Compatibility aliases
 select_read_channels = run_read_calibration
 
 
@@ -311,7 +311,7 @@ class EvokedResponseClassifier:
         pred = np.zeros(n_ep, dtype=bool)
 
         if not self.loaded:
-            # Fallback heuristic if classificatore_py.mat is not yet exported
+            # Fallback heuristic if classificatore_py.mat has not been exported yet
             snr_n = feature_matrix[:, 1]
             quota = feature_matrix[:, 0]
             score_rf = np.clip((snr_n - 1.0) / 3.0, 0.0, 1.0)
@@ -520,7 +520,7 @@ def evaluate_stim_round(
             'grid_data': None,
         }
 
-    # Check if EAST skipped first stimulus (El.1, giro 1)
+    # Check if EAST skipped the first stimulus (El.1, turn 1)
     isi_det = np.diff(stim_idx) / fs
     gap_mid = bool(np.any(isi_det > 1.5 * isi_s)) if len(isi_det) > 0 else False
     if skip_first_mode == 'on':
@@ -733,5 +733,5 @@ def run_stim_calibration(emg_raw_16ch: np.ndarray, ecr_ch: int, fcr_ch: int, fs:
     return rad_el, med_el, {'radial': res_rad, 'median': res_med}
 
 
-# Alias di compatibilità
+# Compatibility aliases
 select_stim_electrodes = run_stim_calibration

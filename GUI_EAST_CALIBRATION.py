@@ -22,7 +22,7 @@ from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qt5agg import NavigationToolbar2QT as NavigationToolbar
 import pyqtgraph as pg
 
-import resources_EAST  # Resource file compilato da .qrc
+import resources_EAST  # Resource file compiled from .qrc
 
 from calibration_worker import CalibrationWorker
 from calibration_engine import (
@@ -267,7 +267,7 @@ class Ui(QtWidgets.QMainWindow):
         else:
             self.statusbar.showMessage('No COM ports found')
 
-        # ---------- CONNESSIONI GUI STANDARD ----------
+        # ---------- STANDARD GUI CONNECTIONS ----------
         self.saveDirectoryButton.clicked.connect(self.onSaveDirectoryButtonClicked)
         self.connectButton.clicked.connect(self.onConnectButtonClicked)
         self.disconnectButton.clicked.connect(self.onDisconnectButtonClicked)
@@ -636,7 +636,7 @@ class Ui(QtWidgets.QMainWindow):
 
         sequence_box = QtWidgets.QGroupBox("Trial sequence")
         sequence_box.setToolTip(
-            "Le caselle 1-8 impostano rispettivamente i bit 0-7 del parametro trialSeq."
+            "Checkboxes 1–8 respectively set bits 0–7 of the trialSeq parameter."
         )
         sequence_layout = QtWidgets.QHBoxLayout(sequence_box)
         self.stimulationTrialSequenceBoxes = []
@@ -644,7 +644,7 @@ class Ui(QtWidgets.QMainWindow):
             checkbox = QtWidgets.QCheckBox(str(index + 1), sequence_box)
             checkbox.setObjectName(f"stimulationSeq{index + 1}CheckBox")
             checkbox.setChecked(getattr(self, f"seq{index + 1}CheckBox").isChecked())
-            checkbox.setToolTip(f"Imposta il bit {index} di trialSeq.")
+            checkbox.setToolTip(f"Set bit {index} of the trialSeq parameter.")
             sequence_layout.addWidget(checkbox)
             self.stimulationTrialSequenceBoxes.append(checkbox)
         left_column.addWidget(sequence_box)
@@ -2361,7 +2361,7 @@ class Ui(QtWidgets.QMainWindow):
             self.set_read_feedback("error", err_msg)
         QMessageBox.critical(self, "Calibration Error", f"An error occurred: {err_msg}")
 
-    # ── METODI GUI STANDARD ──────────────────────────────────────────────────
+    # ── STANDARD GUI METHODS ──────────────────────────────────────────────────
     def setFileName(self):
         subject = str(self.subjectBox.value())
         if len(subject) < 2: subject = '0' + subject

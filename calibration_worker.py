@@ -5,7 +5,7 @@ from PyQt5.QtCore import QThread, pyqtSignal
 
 
 class CalibrationWorker(QThread):
-    # Segnale emesso ad ogni chunk ricevuto (16 canali x 125 campioni)
+    # Signal emitted for each received chunk (16 channels × 125 samples).
     signal_chunk = pyqtSignal(np.ndarray)
     signal_error = pyqtSignal(str)
     signal_started = pyqtSignal(float)
@@ -17,7 +17,7 @@ class CalibrationWorker(QThread):
         self.stop_command_sent = False
 
     def stop(self):
-        """Richiede l'arresto del loop di acquisizione."""
+        """Requests the stop of the acquisition loop."""
         self.is_running = False
         self.wait()
 
@@ -26,10 +26,10 @@ class CalibrationWorker(QThread):
         num_ch_tot = 17  # 16 EMG + 1 Trigger/Spurious
         n_samples_per_chunk = 125
         bytes_per_chunk = 2 * num_ch_tot * n_samples_per_chunk
-        conv_factor = 0.000286 * 1000  # Conversione in mV
+        conv_factor = 0.000286 * 1000  # Conversion to mV
 
         try:
-            # Controllo connessione seriale
+            # Check serial connection
             if (
                 self.ui is None 
                 or not hasattr(self.ui, 'serialPort') 
@@ -37,9 +37,9 @@ class CalibrationWorker(QThread):
                 or not hasattr(self.ui.serialPort, 'is_open')
                 or not self.ui.serialPort.is_open
             ):
-                raise RuntimeError("Hardware EAST non connesso! Connettere la porta COM prima di avviare.")
+                raise RuntimeError("EAST hardware not connected! Please connect the COM port before proceeding.")
 
-            # Resetta il buffer ed invia il comando di avvio streaming alla scheda STM32
+            # Reset the buffer and send the start streaming command to the STM32 board
             self.ui.serialPort.reset_input_buffer()
             self.ui.send_start_EMG_command()
             self.signal_started.emit(time.monotonic())
@@ -55,13 +55,13 @@ class CalibrationWorker(QThread):
                         dtype=np.float64
                     ).reshape((num_ch_tot, n_samples_per_chunk), order="F")
 
-                    # Ri-allineamento del canale spurio
+                    # Spurious channel realignment
                     spurious_idx = int(np.argmin(np.var(data_chunk, axis=1)))
                     shift_back = (num_ch_tot - 1 - spurious_idx) % num_ch_tot
                     if shift_back != 0:
                         data_chunk = np.roll(data_chunk, shift_back, axis=0)
 
-                    # Estrazione dei 16 canali EMG e conversione in mV
+                    # Extraction of the 16 EMG channels and conversion to mV
                     emg_16ch_chunk = data_chunk[:16, :] * conv_factor
                     self.signal_chunk.emit(emg_16ch_chunk)
 
@@ -70,7 +70,7 @@ class CalibrationWorker(QThread):
         except Exception as e:
             self.signal_error.emit(str(e))
         finally:
-            # Invio comando di stop al firmware STM32
+            # Send stop command to the STM32 firmware
             if (
                 not self.stop_command_sent
                 and self.ui
