@@ -22,7 +22,7 @@ from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qt5agg import NavigationToolbar2QT as NavigationToolbar
 import pyqtgraph as pg
 
-import resources_EAST  # Resource file compilato da .qrc
+import resources_EAST  # Resource file compiled from .qrc
 
 from calibration_worker import CalibrationWorker
 from calibration_engine import (
@@ -44,6 +44,94 @@ ONSET_THRESHOLD = 1.5
 STIMULATION_INITIAL_DELAY_S = 3
 STIMULATION_POST_LAST_PULSE_MARGIN_S = 1
 STIMULATION_INTER_ROUND_INTERVAL_S = 5
+
+
+def load_lecture_calibration_protocol(recording, file_path):
+    if "protocol" in recording:
+        protocol_value = np.asarray(recording["protocol"])
+        if protocol_value.dtype.kind in ("U", "S"):
+            if protocol_value.dtype.kind == "S":
+                protocol_text = b"".join(protocol_value.reshape(-1)).decode()
+            else:
+                protocol_text = "".join(
+                    str(value) for value in protocol_value.reshape(-1)
+                )
+            protocol_text = protocol_text.strip()
+            if re.fullmatch(r"[01]+", protocol_text):
+                protocol_text = ",".join(protocol_text)
+            return parse_protocol_string(protocol_text)
+
+        try:
+            protocol_values = np.asarray(
+                protocol_value, dtype=float
+            ).reshape(-1)
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "The 'protocol' field must contain a sequence of 0s and 1s."
+            ) from error
+        if (
+            protocol_values.size == 0
+            or not np.all(np.isfinite(protocol_values))
+            or not np.all(np.isin(protocol_values, (0, 1)))
+        ):
+            raise ValueError(
+                "The 'protocol' field must contain a sequence of 0s and 1s."
+            )
+        return protocol_values.astype(int)
+
+    if "nerve" in recording or "activeElectrodes" in recording:
+        raise ValueError(
+            "The selected .mat file belongs to stimulation calibration and "
+            "does not contain a lecture protocol."
+        )
+
+    file_stem = os.path.splitext(os.path.basename(file_path))[0]
+    candidates = re.findall(r"(?<!\d)[01]{4,}(?!\d)", file_stem)
+    if len(candidates) != 1:
+        raise ValueError(
+            "No 'protocol' field was found, and the filename must contain "
+            "one unambiguous sequence of at least 4 binary digits "
+            "(for example, 11001100)."
+        )
+    return parse_protocol_string(",".join(candidates[0]))
+
+
+def validate_emg_16_channels(emg_raw):
+    emg_raw_16ch = np.asarray(emg_raw, dtype=float)
+    if emg_raw_16ch.ndim != 2 or emg_raw_16ch.shape[0] != 16:
+        raise ValueError(
+            "The 'emgRaw' field must contain a 16-channel "
+            "array with shape (16, samples)."
+        )
+    return emg_raw_16ch
+
+
+def matlab_scalar(value, field_name):
+    scalar = np.asarray(value).squeeze()
+    if scalar.ndim != 0:
+        raise ValueError(f"The '{field_name}' field must contain one value.")
+    return scalar.item()
+
+
+def matlab_numeric_vector(value, field_name):
+    while (
+        isinstance(value, np.ndarray)
+        and value.dtype.kind == "O"
+        and value.size == 1
+    ):
+        value = value.item()
+    try:
+        vector = np.asarray(value, dtype=float).reshape(-1)
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            f"The '{field_name}' field must contain numeric values."
+        ) from error
+    if vector.size == 0 or not np.all(np.isfinite(vector)):
+        raise ValueError(
+            f"The '{field_name}' field must contain finite numeric values."
+        )
+    return vector
+
 
 try:
     os.chdir(sys._MEIPASS)
@@ -140,7 +228,7 @@ class Ui(QtWidgets.QMainWindow):
         uic.loadUi(ui_file, self)
         self.setWindowIcon(QtGui.QIcon(':/icons/Icons/lightning-bolt.png'))
         
-        # ── CONFIGURAZIONE SCHERMATA MULTIPAGINA ──────────────────────────────
+        # ── MULTIPAGE SCREEN CONFIGURATION ────────────────────────────────────
         self.main_standard_widget = self.centralwidget
         self.stackedWidget = QtWidgets.QStackedWidget(self)
         self.stackedWidget.addWidget(self.main_standard_widget)
@@ -155,7 +243,7 @@ class Ui(QtWidgets.QMainWindow):
         
         self.setCentralWidget(self.stackedWidget)
 
-        # ── VARIABILI DI STATO E CALIBRAZIONE ──────────────────────────────────
+        # ── STATE AND CALIBRATION VARIABLES ────────────────────────────────────
         self.fileName = ''
         self.saveDirectory = os.path.abspath(
             os.path.join(os.path.dirname(__file__), os.pardir, "DATA")
@@ -175,7 +263,7 @@ class Ui(QtWidgets.QMainWindow):
         self.calib_mode_active = None  # 'read' or 'stim'
         self.emg_recording_worker = None
 
-        # Porte COM
+        # COM ports
         ports = serial.tools.list_ports.comports()
         listPorts = [p.device for p in ports]
         self.comBox.setEditable(True)
@@ -185,7 +273,7 @@ class Ui(QtWidgets.QMainWindow):
         else:
             self.statusbar.showMessage('No COM ports found')
 
-        # ---------- CONNESSIONI GUI STANDARD ----------
+        # ---------- STANDARD GUI CONNECTIONS ----------
         self.saveDirectoryButton.clicked.connect(self.onSaveDirectoryButtonClicked)
         self.connectButton.clicked.connect(self.onConnectButtonClicked)
         self.disconnectButton.clicked.connect(self.onDisconnectButtonClicked)
@@ -405,6 +493,13 @@ class Ui(QtWidgets.QMainWindow):
         self.stopStimCalibBtn.clicked.connect(self.stop_stim_calibration)
         left.addWidget(self.startStimCalibBtn)
         left.addWidget(self.stopStimCalibBtn)
+        self.analyzeStimCalibBtn = QtWidgets.QPushButton(
+            "Analyze Existing Recording (.mat)"
+        )
+        self.analyzeStimCalibBtn.clicked.connect(
+            self.analyze_stimulation_calibration_file
+        )
+        left.addWidget(self.analyzeStimCalibBtn)
         left.addStretch(1)
 
         self.stimGuidanceBanner = QtWidgets.QLabel(
@@ -547,7 +642,7 @@ class Ui(QtWidgets.QMainWindow):
 
         sequence_box = QtWidgets.QGroupBox("Trial sequence")
         sequence_box.setToolTip(
-            "Le caselle 1-8 impostano rispettivamente i bit 0-7 del parametro trialSeq."
+            "Checkboxes 1–8 respectively set bits 0–7 of the trialSeq parameter."
         )
         sequence_layout = QtWidgets.QHBoxLayout(sequence_box)
         self.stimulationTrialSequenceBoxes = []
@@ -555,7 +650,7 @@ class Ui(QtWidgets.QMainWindow):
             checkbox = QtWidgets.QCheckBox(str(index + 1), sequence_box)
             checkbox.setObjectName(f"stimulationSeq{index + 1}CheckBox")
             checkbox.setChecked(getattr(self, f"seq{index + 1}CheckBox").isChecked())
-            checkbox.setToolTip(f"Imposta il bit {index} di trialSeq.")
+            checkbox.setToolTip(f"Set bit {index} of the trialSeq parameter.")
             sequence_layout.addWidget(checkbox)
             self.stimulationTrialSequenceBoxes.append(checkbox)
         left_column.addWidget(sequence_box)
@@ -793,6 +888,14 @@ class Ui(QtWidgets.QMainWindow):
         btn_read_layout.addWidget(self.stopReadCalibBtn)
         left_column.addLayout(btn_read_layout)
 
+        self.loadReadCalibBtn = QtWidgets.QPushButton(
+            "Analyze Existing Recording (.mat)"
+        )
+        self.loadReadCalibBtn.clicked.connect(
+            self.analyze_lecture_calibration_file
+        )
+        left_column.addWidget(self.loadReadCalibBtn)
+
         feedback_box = QtWidgets.QGroupBox("Calibration Feedback")
         feedback_layout = QtWidgets.QVBoxLayout(feedback_box)
         self.readFeedbackLabel = QtWidgets.QLabel(
@@ -907,7 +1010,7 @@ class Ui(QtWidgets.QMainWindow):
             self.manualButton.setChecked(True)
 
     def send_start_EMG_command(self):
-        """Invia il pacchetto seriale di configurazione a 25 byte al firmware STM32."""
+        """Send the 25-byte configuration serial packet to the STM32 firmware."""
         commnadSize = 25
         stimFreqDataSet = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 35, 40, 45, 50, 55, 60, 65, 70, 80, 90, 100])
         stimDurDataSet = np.array([100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400, 425, 450, 475, 500, 525, 550, 575, 600, 625, 650, 675, 700, 750, 800, 850, 900, 950, 1000])
@@ -963,11 +1066,11 @@ class Ui(QtWidgets.QMainWindow):
         
         self.serialPort.write(struct.pack("{0}B".format(len(sendConfstring)), *sendConfstring))
 
-    # ── LOGICA CALIBRAZIONE DI LETTURA (EMG READ) ───────────────────────────
+    # ── READ CALIBRATION LOGIC (EMG READ) ────────────────────────────────────
     def start_read_calibration(self):
-        """Avvia la registrazione EMG a 16 canali e apre la finestra con il grafico in tempo reale."""
+        """Start 16-channel EMG recording and open the real-time plot window."""
         if not hasattr(self, 'serialPort') or self.serialPort is None or not self.serialPort.is_open:
-            QMessageBox.critical(self, "Error", "Hardware EAST non connesso! Connettere la porta COM prima di proseguire.")
+            QMessageBox.critical(self, "Error", "EAST hardware is not connected! Connect the COM port before continuing.")
             return
 
         self.getParameters()
@@ -976,6 +1079,7 @@ class Ui(QtWidgets.QMainWindow):
 
         self.startReadCalibBtn.setEnabled(False)
         self.stopReadCalibBtn.setEnabled(True)
+        self.loadReadCalibBtn.setEnabled(False)
         self.set_read_feedback("ready", "EMG sampling in progress. Press Stop EMG Sampling when finished.")
 
         if self.calib_plot_window is not None:
@@ -1033,6 +1137,7 @@ class Ui(QtWidgets.QMainWindow):
 
         self.stopReadCalibBtn.setEnabled(False)
         self.startReadCalibBtn.setEnabled(True)
+        self.loadReadCalibBtn.setEnabled(True)
 
         if len(self.calib_emg_chunks) == 0:
             self.set_read_feedback("error", "No EMG data was recorded. Please repeat the sampling.")
@@ -1052,18 +1157,91 @@ class Ui(QtWidgets.QMainWindow):
 
         self.save_lecture_calibration_recording(emg_raw_16ch, fs, protocol)
 
+        self.process_lecture_calibration_recording(
+            emg_raw_16ch, protocol, fs
+        )
+
+    def analyze_lecture_calibration_file(self):
+        file_path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "Open Lecture Calibration Recording",
+            self.saveDirectory,
+            "MATLAB recordings (*.mat)",
+        )
+        if not file_path:
+            return
+
+        try:
+            recording = loadmat(file_path, squeeze_me=True)
+            required_fields = ("emgRaw", "fs_EMG")
+            missing_fields = [
+                field for field in required_fields if field not in recording
+            ]
+            if missing_fields:
+                raise ValueError(
+                    "The selected file is missing required field(s): "
+                    + ", ".join(missing_fields)
+                )
+
+            emg_raw = np.asarray(recording["emgRaw"], dtype=float)
+            params = np.asarray(recording.get("params", []))
+            if (
+                emg_raw.ndim == 2
+                and emg_raw.shape[0] == 17
+                and params.dtype.names
+                and "emgChannels" in params.dtype.names
+                and int(matlab_scalar(
+                    params["emgChannels"], "params.emgChannels"
+                )) == 16
+            ):
+                emg_raw = emg_raw[:16]
+            emg_raw_16ch = validate_emg_16_channels(emg_raw)
+
+            fs_value = np.asarray(recording["fs_EMG"]).squeeze()
+            if fs_value.ndim != 0:
+                raise ValueError("The 'fs_EMG' field must contain one sampling rate.")
+            fs = float(fs_value)
+            if not np.isfinite(fs) or fs <= 0:
+                raise ValueError("The 'fs_EMG' sampling rate must be a positive number.")
+
+            protocol = load_lecture_calibration_protocol(
+                recording, file_path
+            )
+            self.protocolLineEdit.setText(
+                ", ".join(str(int(value)) for value in protocol)
+            )
+
+            if not self.process_lecture_calibration_recording(
+                emg_raw_16ch, protocol, fs
+            ):
+                return
+            self.statusbar.showMessage(
+                f"Offline lecture calibration analyzed: {file_path}"
+            )
+        except (OSError, ValueError, TypeError, KeyError, NotImplementedError) as error:
+            self.set_read_feedback("error", str(error))
+            QMessageBox.critical(
+                self, "Offline Calibration Error", str(error)
+            )
+
+    def process_lecture_calibration_recording(self, emg_raw_16ch, protocol, fs):
         try:
             ecr_ch, fcr_ch, aux_plot_data = run_read_calibration(
                 emg_raw_16ch=emg_raw_16ch,
                 protocol=protocol,
-                fs=fs
+                fs=fs,
             )
+            aux_plot_data["fs"] = fs
             self.on_read_calibration_success(ecr_ch, fcr_ch, aux_plot_data)
+            return True
         except MovementMismatchError as e:
+            e.aux_plot_data["fs"] = fs
             self.update_assistive_plots(e.aux_plot_data)
             self.on_read_calibration_mismatch(e)
+            return False
         except Exception as e:
             self.on_calibration_error(str(e))
+            return False
 
     def save_lecture_calibration_recording(self, emg_raw_16ch, fs, protocol):
         run_number = 1
@@ -1145,17 +1323,17 @@ class Ui(QtWidgets.QMainWindow):
         time_vec = np.asarray(aux_plot_data.get("time", []))
         raw = np.asarray(aux_plot_data.get("emg_raw_16ch", np.empty((0, 0))))
         filtered = np.asarray(aux_plot_data.get("emg_filt_16ch", np.empty((0, 0))))
+        params = getattr(self, "params", {}) or {}
+        plot_fs = aux_plot_data.get("fs", params.get("fs", 2000))
         if raw.ndim != 2 or raw.shape[0] != 16:
             raw = np.empty((16, 0))
         if filtered.ndim != 2 or filtered.shape[0] != 16:
             filtered = np.empty((16, 0))
 
         if time_vec.size != raw.shape[1] and raw.shape[1]:
-            fs = self.params.get("fs", 2000)
-            time_vec = np.arange(raw.shape[1]) / fs
+            time_vec = np.arange(raw.shape[1]) / plot_fs
         if time_vec.size != filtered.shape[1] and filtered.shape[1]:
-            fs = self.params.get("fs", 2000)
-            filtered_time = np.arange(filtered.shape[1]) / fs
+            filtered_time = np.arange(filtered.shape[1]) / plot_fs
         else:
             filtered_time = time_vec
 
@@ -1223,8 +1401,7 @@ class Ui(QtWidgets.QMainWindow):
             return
 
         if time_vec.size != env_mean.size:
-            fs = self.params.get("fs", 2000)
-            env_time = np.arange(env_mean.size) / fs
+            env_time = np.arange(env_mean.size) / plot_fs
         else:
             env_time = time_vec
         plot_widget.plot(
@@ -1262,11 +1439,11 @@ class Ui(QtWidgets.QMainWindow):
         )
         self.set_read_feedback("error", str(error))
 
-    # ── LOGICA CALIBRAZIONE STIMOLAZIONE ────────────────────────────────────
+    # ── STIMULATION CALIBRATION LOGIC ────────────────────────────────────────
     def start_stim_calibration(self):
         """Starts stimulation calibration for the median nerve."""
         if not hasattr(self, 'serialPort') or self.serialPort is None or not self.serialPort.is_open:
-            QMessageBox.critical(self, "Error", "Hardware EAST non connesso!")
+            QMessageBox.critical(self, "Error", "EAST hardware is not connected!")
             return
 
         self.getParameters()
@@ -1366,6 +1543,7 @@ class Ui(QtWidgets.QMainWindow):
         self.toggleStimPlotsBtn.setChecked(False)
         self.startStimCalibBtn.setEnabled(False)
         self.stopStimCalibBtn.setEnabled(True)
+        self.analyzeStimCalibBtn.setEnabled(False)
         self.toggleStimPlotsBtn.setVisible(True)
         if self.stim_calib_plot_window is not None:
             self.stim_calib_plot_window.close()
@@ -1446,6 +1624,231 @@ class Ui(QtWidgets.QMainWindow):
         self.calib_worker.start()
         self.stim_round_timer.start(duration_ms)
 
+    def analyze_stimulation_calibration_file(self):
+        if self.stim_calibration_state is not None:
+            QMessageBox.warning(
+                self,
+                "Stimulation in progress",
+                "Stop the active stimulation calibration before analyzing a file.",
+            )
+            return
+
+        file_path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "Open Stimulation Calibration Recording",
+            self.saveDirectory,
+            "MATLAB recordings (*.mat)",
+        )
+        if not file_path:
+            return
+
+        try:
+            recording = loadmat(file_path, squeeze_me=True)
+            required_fields = ("emgRaw", "fs_EMG", "params")
+            missing_fields = [
+                field for field in required_fields if field not in recording
+            ]
+            if missing_fields:
+                raise ValueError(
+                    "The selected file is missing required field(s): "
+                    + ", ".join(missing_fields)
+                )
+
+            params_array = np.asarray(recording["params"])
+            if params_array.size != 1 or params_array.dtype.names is None:
+                raise ValueError("'params' must be a scalar MATLAB structure.")
+            params = params_array.reshape(-1)[0]
+            required_params = (
+                "emgChannels",
+                "ecrChannel",
+                "fcrChannel",
+                "stimAmplitude",
+                "stimFrequency",
+                "timeON",
+            )
+            missing_params = [
+                field for field in required_params if field not in params.dtype.names
+            ]
+            if missing_params:
+                raise ValueError(
+                    "The 'params' structure is missing required field(s): "
+                    + ", ".join(missing_params)
+                )
+
+            emg_channels = int(
+                matlab_scalar(params["emgChannels"], "params.emgChannels")
+            )
+            if emg_channels != 16:
+                raise ValueError(
+                    f"This analysis requires 16 EMG channels; the file declares "
+                    f"{emg_channels}."
+                )
+            emg_raw = np.asarray(recording["emgRaw"], dtype=float)
+            if emg_raw.ndim == 2 and emg_raw.shape[0] == emg_channels + 1:
+                # Older MATLAB recordings store one trigger row after the EMG channels.
+                emg_raw = emg_raw[:emg_channels]
+            emg_raw_16ch = validate_emg_16_channels(emg_raw)
+            if emg_raw_16ch.shape[1] == 0:
+                raise ValueError("The 'emgRaw' recording contains no samples.")
+
+            fs = float(matlab_scalar(recording["fs_EMG"], "fs_EMG"))
+            if "isi_s" in recording:
+                isi_s = float(matlab_scalar(recording["isi_s"], "isi_s"))
+            else:
+                isi_s = float(
+                    matlab_scalar(params["stimFrequency"], "params.stimFrequency")
+                )
+            if not np.isfinite(fs) or fs <= 0:
+                raise ValueError("The 'fs_EMG' sampling rate must be positive.")
+            if not np.isfinite(isi_s) or isi_s <= 0:
+                raise ValueError("Stimulation interval must be positive.")
+
+            amplitudes = None
+            if "activeElectrodes" not in recording or "current_mA" not in recording:
+                amplitudes = matlab_numeric_vector(
+                    params["stimAmplitude"], "params.stimAmplitude"
+                )
+                if amplitudes.size != 8:
+                    raise ValueError(
+                        "'params.stimAmplitude' must contain 8 electrode values."
+                    )
+
+            if "activeElectrodes" in recording:
+                active_values = matlab_numeric_vector(
+                    recording["activeElectrodes"], "activeElectrodes"
+                )
+            else:
+                active_values = np.flatnonzero(amplitudes > 0) + 1
+            if (
+                active_values.size == 0
+                or not np.all(np.isfinite(active_values))
+                or not np.all(active_values == np.floor(active_values))
+                or not np.all((active_values >= 1) & (active_values <= 8))
+                or len(np.unique(active_values)) != active_values.size
+            ):
+                raise ValueError(
+                    "'activeElectrodes' must contain distinct electrode numbers "
+                    "from 1 to 8."
+                )
+            active_electrodes = active_values.astype(int).tolist()
+
+            if "current_mA" in recording:
+                current_ma = float(
+                    matlab_scalar(recording["current_mA"], "current_mA")
+                )
+            else:
+                active_amplitudes = amplitudes[active_values.astype(int) - 1]
+                if not np.allclose(active_amplitudes, active_amplitudes[0]):
+                    raise ValueError(
+                        "A single current cannot be inferred because the active "
+                        "electrodes have different amplitudes."
+                    )
+                current_ma = float(active_amplitudes[0])
+
+            if "n_giri" in recording:
+                n_giri_value = float(
+                    matlab_scalar(recording["n_giri"], "n_giri")
+                )
+            else:
+                time_on_s = float(
+                    matlab_scalar(params["timeON"], "params.timeON")
+                )
+                if not np.isfinite(time_on_s) or time_on_s <= 0:
+                    raise ValueError("'params.timeON' must be positive.")
+                total_stimuli = max(1, int(np.ceil(time_on_s / isi_s)))
+                n_giri_value = float(
+                    np.ceil(total_stimuli / len(active_electrodes))
+                )
+
+            round_value = float(
+                matlab_scalar(recording.get("round", 1), "round")
+            )
+            if (
+                not np.isfinite(round_value)
+                or not round_value.is_integer()
+                or round_value < 1
+            ):
+                raise ValueError("'round' must be a positive integer.")
+            round_number = int(round_value)
+            nerve_value = recording.get("nerve", "median")
+            if isinstance(nerve_value, np.ndarray):
+                nerve_value = matlab_scalar(nerve_value, "nerve")
+            if isinstance(nerve_value, bytes):
+                nerve_value = nerve_value.decode()
+            nerve = str(nerve_value).lower()
+            if nerve != "median":
+                raise ValueError(
+                    "This Stimulation Calibration page can analyze median-nerve "
+                    "recordings only."
+                )
+
+            if not np.isfinite(current_ma) or current_ma <= 0:
+                raise ValueError("Stimulation current must be positive.")
+            if (
+                not np.isfinite(n_giri_value)
+                or not n_giri_value.is_integer()
+                or n_giri_value < 1
+            ):
+                raise ValueError("Number of turns must be a positive integer.")
+
+            ecr_channel = int(matlab_scalar(params["ecrChannel"], "params.ecrChannel"))
+            fcr_channel = int(matlab_scalar(params["fcrChannel"], "params.fcrChannel"))
+            if (
+                not 0 <= ecr_channel < 16
+                or not 0 <= fcr_channel < 16
+                or ecr_channel == fcr_channel
+            ):
+                raise ValueError(
+                    "The saved ECR and FCR channels must be distinct channels "
+                    "between 1 and 16."
+                )
+
+            result = evaluate_stim_round(
+                emg_raw_16ch=emg_raw_16ch,
+                target_ch=fcr_channel,
+                other_main_ch=ecr_channel,
+                active_electrodes_1based=active_electrodes,
+                current_ma=current_ma,
+                n_giri=int(n_giri_value),
+                fs=fs,
+                isi_s=isi_s,
+                role_name="Flexor (Median)",
+            )
+        except (OSError, ValueError, TypeError, KeyError, IndexError, NotImplementedError) as error:
+            self.stimGuidanceBanner.setText(
+                f"Offline stimulation analysis error: {error}"
+            )
+            QMessageBox.critical(
+                self, "Offline Stimulation Analysis Error", str(error)
+            )
+            return
+
+        grid_data = result.get("grid_data")
+        state = {
+            "nerve": nerve,
+            "current_ma": current_ma,
+            "round_idx": round_number - 1,
+            "n_giri": int(n_giri_value),
+            "fcr_channel": fcr_channel,
+        }
+        self.stim_round_grids = {"median": grid_data}
+        self.calibrated_median_el = result.get("chosen_el")
+        self.lbl_med_res.setText(result["message"])
+        self.stimGuidanceBanner.setText(
+            f"Offline analysis — Round {round_number} at {current_ma:.1f} mA. "
+            f"{result['message']}"
+        )
+        self.startStimCalibBtn.setEnabled(True)
+        self.stopStimCalibBtn.setEnabled(False)
+        self.toggleStimPlotsBtn.setVisible(True)
+        self.toggleStimPlotsBtn.setChecked(True)
+        self.update_stimulation_assistive_plots(
+            grid_data, emg_raw_16ch, fs, state
+        )
+        self.statusbar.showMessage(
+            f"Offline stimulation calibration analyzed: {file_path}"
+        )
+
     def on_stimulation_round_started(self, started_at):
         state = self.stim_calibration_state
         if state is not None:
@@ -1472,6 +1875,7 @@ class Ui(QtWidgets.QMainWindow):
         self.calib_mode_active = None
         self.stopStimCalibBtn.setEnabled(False)
         self.startStimCalibBtn.setEnabled(True)
+        self.analyzeStimCalibBtn.setEnabled(True)
         self.stimGuidanceBanner.setText(
             "STOPPED by user (Uncomfortable / Paused)."
         )
@@ -1494,6 +1898,7 @@ class Ui(QtWidgets.QMainWindow):
             self.calib_mode_active = None
             self.stopStimCalibBtn.setEnabled(False)
             self.startStimCalibBtn.setEnabled(True)
+            self.analyzeStimCalibBtn.setEnabled(True)
             self.stimGuidanceBanner.setText(f"Calibration error: {err_msg}")
         QMessageBox.critical(self, "Stimulation Calibration Error", err_msg)
 
@@ -1639,6 +2044,7 @@ class Ui(QtWidgets.QMainWindow):
         self.calib_mode_active = None
         self.stopStimCalibBtn.setEnabled(False)
         self.startStimCalibBtn.setEnabled(True)
+        self.analyzeStimCalibBtn.setEnabled(True)
         self.stimGuidanceBanner.setText(message)
 
     def save_stimulation_round(
@@ -1941,7 +2347,7 @@ class Ui(QtWidgets.QMainWindow):
         self.lbl_rad_res.setText(f"Radial Electrode: El {rad_el + 1}")
         self.lbl_med_res.setText(f"Median Electrode: El {med_el + 1}")
 
-        # Aggiornamento Grafico Ausiliario 2 (Risposte Evocate)
+        # Update Auxiliary Plot 2 (Evoked Responses)
         self.pw_stim_response.clear()
         electrodes = aux_plot_data.get('electrodes', np.arange(1, 9))
         ecr_resp = aux_plot_data.get('ecr_responses', np.zeros(8))
@@ -1963,14 +2369,17 @@ class Ui(QtWidgets.QMainWindow):
         if self.calib_mode_active == "read":
             self.startReadCalibBtn.setEnabled(True)
             self.stopReadCalibBtn.setEnabled(False)
+            self.loadReadCalibBtn.setEnabled(True)
             self.set_read_feedback("error", err_msg)
         elif self.calib_mode_active == "stim":
             self.startStimCalibBtn.setEnabled(True)
             self.stopStimCalibBtn.setEnabled(False)
             self.stimStatusLabel.setText(f"Stimulation Status: Error - {err_msg}")
+        else:
+            self.set_read_feedback("error", err_msg)
         QMessageBox.critical(self, "Calibration Error", f"An error occurred: {err_msg}")
 
-    # ── METODI GUI STANDARD ──────────────────────────────────────────────────
+    # ── STANDARD GUI METHODS ──────────────────────────────────────────────────
     def setFileName(self):
         subject = str(self.subjectBox.value())
         if len(subject) < 2: subject = '0' + subject
